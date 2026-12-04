@@ -28,7 +28,7 @@ export class GitMusicStore {
     email: 'beat01@example.com',
     bio: 'Producer & mix engineer building synthwave, lo-fi, and stem collaborations.',
     joinedDate: '2026-10-12',
-    authenticated: true,
+    authenticated: false,
   };
 
   private readonly defaultRepos: MusicRepository[] = [
@@ -395,6 +395,35 @@ export class GitMusicStore {
     this.saveState();
     return { type: 'success', message: `Signed in as ${this.state.user.email}.` };
   }
+
+  loginWithDemoCredentials(usernameOrEmail: string, passwordInput: string): FeedbackBanner {
+  const identity = usernameOrEmail.trim();
+  const password = passwordInput;
+
+  if (!identity) {
+    return { type: 'error', message: 'Please enter a username.' };
+  }
+  if (!password) {
+    return { type: 'error', message: 'Please enter a password.' };
+  }
+
+  const isDemoMatch =
+    (identity === 'username' || identity.toLowerCase() === this.state.user.email.toLowerCase()) &&
+    password === 'password';
+
+  if (!isDemoMatch) {
+    return {
+      type: 'error',
+      message: 'Invalid credentials. Use username "username" and password "password".',
+    };
+  }
+
+  this.state.user.authenticated = true;
+  return {
+    type: 'success',
+    message: `Signed in as @${this.state.user.username}.`,
+  };
+}
 
   createRepository(input: {
     name: string;

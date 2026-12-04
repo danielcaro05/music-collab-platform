@@ -88,6 +88,32 @@ export class App implements OnInit, OnDestroy {
   profileBio = '';
   loginEmail = '';
   loginPassword = '';
+  loginUsername = '';
+  loginModalError = '';
+
+  get isLoginModalOpen(): boolean {
+  return !this.user.authenticated;
+}
+
+fillDemoLogin(): void {
+  this.loginUsername = 'username';
+  this.loginPassword = 'password';
+  this.loginModalError = '';
+}
+
+submitStartupLogin(): void {
+  const result = this.store.loginWithDemoCredentials(this.loginUsername, this.loginPassword);
+  this.banner = result;
+
+  if (result.type === 'success') {
+    this.loginModalError = '';
+    this.loginPassword = '';
+    this.syncProfileForm();
+    this.syncRepoSelections(this.store.getSelectedRepository());
+  } else {
+    this.loginModalError = result.message;
+  }
+}
 
   get user() {
     return this.store.state.user;
