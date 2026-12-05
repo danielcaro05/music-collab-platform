@@ -8,14 +8,14 @@ From the project folder, open two terminals.
 
 ```powershell
 cd backend
-npm install
+npm ci
 Copy-Item .env.example .env
 npm run dev
 ```
 
 Only copy the example if you do not already have a `.env`. Set `FRONTEND_URL=http://localhost:4200` in your existing `.env` if needed. On Mac or Linux use `cp` instead of `Copy-Item`.
 
-Check http://localhost:8000/api/health. The backend lockfile still needs to be regenerated and committed after `npm install`. Use `npm ci` after the updated lockfile is committed.
+Check http://localhost:8000/api/health.
 
 ## Frontend
 
