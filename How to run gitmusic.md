@@ -1,28 +1,28 @@
-How to run gitmusic
+# Run GitMusic
 
+Use Node.js 22.22.3 or newer within the 22.x line, or Node.js 24.15.0 or newer within the 24.x line. Both the frontend and backend use Node.js.
 
+From the project folder, open two terminals.
 
-In the first power shell
+## Backend
 
-1. Copy path of music-collab-platform-feature-python-backend
-2. cd <that path>
-3. cd backend
-4. python -m venv .venv
-5. .\\.venv\\Scripts\\Activate.ps1
-6. Copy-Item .env.example .env
-7. python -m pip install -r requirements.txt
-8. python -m uvicorn app.main:app --reload --env-file .env
-9. (Can test with http://127.0.0.1:8000/api/health)
+```powershell
+cd backend
+npm install
+Copy-Item .env.example .env
+npm run dev
+```
 
+Only copy the example if you do not already have a `.env`. Set `FRONTEND_URL=http://localhost:4200` in your existing `.env` if needed. On Mac or Linux use `cp` instead of `Copy-Item`.
 
+Check http://localhost:8000/api/health. The backend lockfile still needs to be regenerated and committed after `npm install`. Use `npm ci` after the updated lockfile is committed.
 
-Open a second powershell after that one has succeeded
+## Frontend
 
-1. Copy path of music-collab-platform-feature-python-backend
-2. cd <that path>
-3. cd frontend
-4. npm.cmd ci (Or npm ci) - Might have to npm install
-5. npx ng serve --open (Or npm.cmd start)
-6. Runs at the link: http://localhost:4200/
+```powershell
+cd frontend
+npm ci
+npm start
+```
 
-When the website opens: To get the updated version RESET DEMO DATA
+Open http://localhost:4200. The health check should connect to Express. Most frontend features still use demo data in browser localStorage and need API integration.
