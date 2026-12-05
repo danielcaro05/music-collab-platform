@@ -475,6 +475,10 @@ if (supabase) {
   app.get('/api/repositories/:id/compare', (req, res) => {
     const repo = store.data.repositories.find((r) => r.id === req.params.id);
     if (!repo) return res.status(404).json({ error: 'Repository not found.' });
+    const role = req.user ? getRepoRole(repo, req.user.id) : null;
+    if (repo.visibility === 'private' && !role) {
+      return res.status(403).json({ error: 'Access denied to private repository.' });
+    }
     const { base, head } = req.query;
     const baseCommit = repo.commits.find((c) => c.id === base);
     const headCommit = repo.commits.find((c) => c.id === head);
@@ -526,6 +530,9 @@ if (supabase) {
     const currentBranch = repo.branches.find((b) => b.name === repo.activeBranch);
     const startCommitId = sourceCommitId || currentBranch?.latestCommitId || repo.commits[0]?.id || null;
     const startCommit = repo.commits.find((c) => c.id === startCommitId);
+    if (!startCommit) {
+      return res.status(404).json({ error: 'Source commit not found.' });
+    }
 
     const newBranch = {
       id: `br-${crypto.randomUUID().slice(0, 6)}`,
@@ -547,6 +554,10 @@ if (supabase) {
   app.post('/api/repositories/:id/checkout', requireAuth, (req, res) => {
     const repo = store.data.repositories.find((r) => r.id === req.params.id);
     if (!repo) return res.status(404).json({ error: 'Repository not found.' });
+    const role = getRepoRole(repo, req.user.id);
+    if (!role || role === 'viewer') {
+      return res.status(403).json({ error: 'Editor or owner permissions required to switch branches.' });
+    }
     const { branchName } = req.body ?? {};
     const branch = repo.branches.find((b) => b.name === branchName);
     if (!branch) return res.status(404).json({ error: 'Branch not found.' });

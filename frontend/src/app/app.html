@@ -99,7 +99,7 @@
         [class.online]="backendStatus === 'online'"
         [class.offline]="backendStatus === 'offline'"
         (click)="checkBackendHealth()"
-        title="Click to re-check FastAPI /api/health"
+        title="Click to re-check Express /api/health"
       >
         <span class="status-dot"></span>
         <span>{{ backendMessage }}</span>
@@ -909,7 +909,7 @@
       <section class="card">
         <h2>Session &amp; Backend Status</h2>
         <p class="muted small">
-          Toggle local session state or re-check the Python FastAPI server at
+          Toggle local session state or re-check the Express server at
           <code>{{ apiBaseUrl }}/api/health</code>.
         </p>
 
@@ -932,7 +932,7 @@
               {{ user.authenticated ? 'Sign Out' : 'Sign In' }}
             </button>
             <button type="button" class="ghost-btn" (click)="checkBackendHealth()">
-              Test FastAPI Health
+              Test Express Health
             </button>
           </div>
 
