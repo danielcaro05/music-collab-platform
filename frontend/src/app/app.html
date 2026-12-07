@@ -9,32 +9,25 @@
     <div class="login-modal-header">
       <div class="brand-logo" aria-hidden="true">♪</div>
       <h2 id="loginModalTitle">Sign in to GitMusic</h2>
-      <p class="muted small">Enter your demo credentials to open the workspace.</p>
+      <p class="muted small">Sign in or register to open your workspace.</p>
     </div>
 
-    <div class="demo-creds-box">
-      <div class="tiny">
-        <strong>Demo Credentials</strong> — Username: <code class="mono">username</code> | Password:
-        <code class="mono">password</code>
-      </div>
-      <button type="button" class="secondary-btn btn-sm" (click)="fillDemoLogin()">
-        Use Demo
-      </button>
-    </div>
-
+    <button type="button" class="secondary-btn btn-sm" (click)="toggleRegistration()">{{ registerMode ? 'Already registered? Sign In' : 'Create an account' }}</button>
+    <p *ngIf="busy()" role="status">Connecting to GitMusic…</p>
     <div *ngIf="loginModalError" class="login-modal-error" role="alert">
       {{ loginModalError }}
     </div>
 
     <form (ngSubmit)="submitStartupLogin()" class="stack-form">
+      <label *ngIf="registerMode" class="field"><span>Username</span><input class="input" name="registerUsername" [(ngModel)]="registerUsername" required /></label>
       <label class="field">
-        <span>Username</span>
+        <span>Email</span>
         <input
           type="text"
           class="input"
           name="loginUsername"
           [(ngModel)]="loginUsername"
-          placeholder="username"
+          placeholder="you@example.com"
           autocomplete="username"
         />
       </label>
@@ -51,11 +44,13 @@
         />
       </label>
 
-      <button type="submit" class="primary-btn full-width">Log In</button>
+      <button type="submit" [disabled]="busy()" class="primary-btn full-width">{{ registerMode ? 'Register' : 'Log In' }}</button>
     </form>
   </div>
 </div>
 <div class="app-shell">
+  <p *ngIf="busy()" class="banner info" role="status">Loading…</p>
+  <fieldset [disabled]="busy()" style="border:0;margin:0;padding:0;min-width:0">
   <header class="topbar">
     <div class="brand-group">
       <div class="brand-logo" aria-hidden="true">♪</div>
@@ -203,7 +198,7 @@
             <div
               class="progress-fill"
               [style.width.%]="
-                playingTrackId === track.id ? (playProgressSec / track.durationSec) * 100 : 12
+                playingTrackId === track.id && track.durationSec ? (playProgressSec / track.durationSec) * 100 : 0
               "
             ></div>
           </div>
@@ -243,12 +238,7 @@
       </article>
     </section>
 
-    <section class="card compact-card">
-      <div class="inline-between">
-        <span class="muted small">Track component mount check:</span>
-        <app-track />
-      </div>
-    </section>
+
   </main>
 
   <!-- REPOSITORIES VIEW -->
@@ -328,7 +318,8 @@
         </div>
       </aside>
 
-      <section class="repo-main">
+      <p *ngIf="!selectedRepo.id" class="card">No repositories available. Create your first project.</p>
+      <section class="repo-main" *ngIf="selectedRepo.id">
         <div class="card repo-banner">
           <div>
             <div class="badge-row">
@@ -415,6 +406,8 @@
           </button>
         </div>
 
+        <p *ngIf="!canEdit" class="muted small">Read-only access. Only owners and editors can change this repository.</p>
+        <label class="field"><span>Pull saved version</span><select class="input" [(ngModel)]="pullCommitId"><option value="">Active branch head</option><option *ngFor="let c of selectedRepo.commits" [value]="c.id">{{ c.shortHash }} — {{ c.message }}</option></select></label>
         <!-- FILES, PUSH & PULL + COMMIT -->
         <div *ngIf="repoSubTab === 'files'" class="stack-gap">
           <div class="card">
@@ -433,12 +426,9 @@
 
             <div class="upload-grid">
               <label class="field">
-                <span>File Name</span>
+                <span>Select Files</span>
                 <input
-                  type="text"
-                  class="input"
-                  [(ngModel)]="uploadFileName"
-                  placeholder="e.g., lead-vocal-comp.wav or beat.flp"
+                  type="file" multiple class="input" (change)="onFilesSelected($event)" [disabled]="!canEdit"
                 />
               </label>
               <label class="field">
@@ -450,27 +440,15 @@
                   <option value="Render">Render</option>
                 </select>
               </label>
-              <label class="field">
-                <span>Size (MB)</span>
-                <input
-                  type="number"
-                  step="0.1"
-                  class="input"
-                  [(ngModel)]="uploadSizeMb"
-                  min="0"
-                />
-              </label>
+              <div class="field"><span>{{ uploadFiles.length }} file(s) selected. Maximum 100 MB each.</span></div>
               <div class="field align-end">
-                <button type="button" class="primary-btn full-width" (click)="pushFiles()">
+                <button type="button" class="primary-btn full-width" [disabled]="!canEdit" (click)="pushFiles()">
                   Push File
                 </button>
               </div>
             </div>
 
-            <label class="checkbox-row">
-              <input type="checkbox" [(ngModel)]="uploadStageNow" />
-              <span>Stage file automatically after push</span>
-            </label>
+            <p class="muted small">Uploads are staged on the server. Check the files to include in the next commit.</p>
           </div>
 
           <div class="card">
@@ -500,7 +478,7 @@
                     <td>
                       <input
                         type="checkbox"
-                        [checked]="file.staged"
+                        [checked]="file.staged" [disabled]="!canEdit"
                         (change)="toggleStage(file.id)"
                       />
                     </td>
@@ -517,7 +495,7 @@
                         class="ghost-btn btn-sm"
                         (click)="pullFileManifest(file)"
                       >
-                        Pull
+                        Download File
                       </button>
                     </td>
                   </tr>
@@ -533,7 +511,7 @@
                 placeholder="Commit message (e.g., Add sidechain compression and vocal stem)..."
                 (keyup.enter)="commitStagedChanges()"
               />
-              <button type="button" class="primary-btn" (click)="commitStagedChanges()">
+              <button type="button" class="primary-btn" [disabled]="!canEdit" (click)="commitStagedChanges()">
                 Create Commit
               </button>
             </div>
@@ -579,7 +557,7 @@
             <div class="two-col">
               <label class="field">
                 <span>Base Commit (From)</span>
-                <select class="input" [(ngModel)]="compareCommitAId">
+                <select class="input" [(ngModel)]="compareCommitAId" (ngModelChange)="comparisonRows = []">
                   <option *ngFor="let c of selectedRepo.commits" [value]="c.id">
                     {{ c.shortHash }} — {{ c.message }}
                   </option>
@@ -587,7 +565,7 @@
               </label>
               <label class="field">
                 <span>Target Commit (To)</span>
-                <select class="input" [(ngModel)]="compareCommitBId">
+                <select class="input" [(ngModel)]="compareCommitBId" (ngModelChange)="comparisonRows = []">
                   <option *ngFor="let c of selectedRepo.commits" [value]="c.id">
                     {{ c.shortHash }} — {{ c.message }}
                   </option>
@@ -595,6 +573,7 @@
               </label>
             </div>
 
+            <button type="button" class="secondary-btn" (click)="compareCommits()">Compare Versions</button>
             <div class="table-wrap top-gap">
               <table>
                 <thead>
@@ -636,7 +615,7 @@
                   {{ c.shortHash }} ({{ c.branchName }}) — {{ c.message }}
                 </option>
               </select>
-              <button type="button" class="secondary-btn" (click)="restoreSelectedCommit()">
+              <button type="button" class="secondary-btn" [disabled]="!canEdit" (click)="restoreSelectedCommit()">
                 Restore as New Commit
               </button>
             </div>
@@ -647,6 +626,7 @@
         <div *ngIf="repoSubTab === 'branches-merge'" class="stack-gap">
           <div class="card">
             <h2>Branches</h2>
+            <label class="field"><span>Branch from saved version</span><select class="input" [(ngModel)]="branchSourceCommitId"><option value="">Active branch head</option><option *ngFor="let c of selectedRepo.commits" [value]="c.id">{{ c.shortHash }} — {{ c.message }}</option></select></label>
             <div class="inline-row bottom-gap">
               <input
                 type="text"
@@ -654,7 +634,7 @@
                 [(ngModel)]="newBranchName"
                 placeholder="New branch name (e.g., alt-chorus-mix)"
               />
-              <button type="button" class="primary-btn" (click)="createNewBranch()">
+              <button type="button" class="primary-btn" [disabled]="!canEdit" (click)="createNewBranch()">
                 Create &amp; Checkout
               </button>
             </div>
@@ -674,7 +654,7 @@
                 <button
                   type="button"
                   class="ghost-btn btn-sm"
-                  [disabled]="branch.name === selectedRepo.activeBranch"
+                  [disabled]="!canEdit || branch.name === selectedRepo.activeBranch"
                   (click)="switchToBranch(branch.name)"
                 >
                   {{ branch.name === selectedRepo.activeBranch ? 'Current' : 'Switch' }}
@@ -689,6 +669,7 @@
               Merge file versions from a source branch into a destination branch and create a merge
               commit.
             </p>
+            <button type="button" class="secondary-btn" [disabled]="!canEdit" (click)="previewMerge()">Preview Merge</button><p *ngIf="mergePreviewText">{{ mergePreviewText }}</p>
             <div class="upload-grid">
               <label class="field">
                 <span>Source Branch</span>
@@ -707,7 +688,7 @@
                 </select>
               </label>
               <div class="field align-end">
-                <button type="button" class="primary-btn full-width" (click)="executeMerge()">
+                <button type="button" class="primary-btn full-width" [disabled]="!canEdit" (click)="executeMerge()">
                   Confirm Merge
                 </button>
               </div>
@@ -748,7 +729,7 @@
               <option value="EQ / Filter">EQ / Filter</option>
               <option value="Reverb / Delay">Reverb / Delay</option>
             </select>
-            <button type="button" class="primary-btn" (click)="addPluginEntry()">Add Plugin</button>
+            <button type="button" class="primary-btn" [disabled]="!canEdit" (click)="addPluginEntry()">{{ editingPluginId ? 'Save Plugin' : 'Add Plugin' }}</button>
           </div>
 
           <div class="table-wrap top-gap">
@@ -769,10 +750,11 @@
                   <td>{{ p.manufacturer }}</td>
                   <td><span class="badge">{{ p.pluginType }}</span></td>
                   <td>
+                    <button type="button" class="ghost-btn btn-sm" [disabled]="!canEdit" (click)="editPlugin(p)">Edit</button>
                     <button
                       type="button"
                       class="ghost-btn btn-sm"
-                      (click)="deletePluginEntry(p.id)"
+                      (click)="deletePluginEntry(p.id)" [disabled]="!canEdit"
                     >
                       Remove
                     </button>
@@ -800,9 +782,9 @@
             <select class="input select-narrow" [(ngModel)]="collaboratorRole">
               <option value="Editor">Editor</option>
               <option value="Viewer">Viewer</option>
-              <option value="Owner">Owner</option>
+
             </select>
-            <button type="button" class="primary-btn" (click)="addCollaboratorEntry()">
+            <button type="button" class="primary-btn" [disabled]="!isOwner" (click)="addCollaboratorEntry()">
               Add Collaborator
             </button>
           </div>
@@ -819,7 +801,7 @@
               <tbody>
                 <tr *ngFor="let col of selectedRepo.collaborators">
                   <td class="mono">&#64;{{ col.username }}</td>
-                  <td><span class="badge accent">{{ col.role }}</span></td>
+                  <td><span class="badge accent">{{ col.role }}</span><select *ngIf="isOwner && col.role !== 'Owner'" class="input" [ngModel]="col.role" (ngModelChange)="changeCollaboratorRole(col.id, $event)"><option value="Editor">Editor</option><option value="Viewer">Viewer</option></select></td>
                   <td class="muted small">{{ col.addedAt }}</td>
                 </tr>
               </tbody>
@@ -855,7 +837,7 @@
             </div>
             <label class="field">
               <span>Rendered Audio File</span>
-              <input type="text" class="input" [(ngModel)]="publishAudioFile" />
+              <select class="input" [(ngModel)]="publishAudioFile"><option value="">Select committed audio</option><option *ngFor="let f of publishAudioFiles" [value]="f.id">{{ f.name }}</option></select>
             </label>
             <label class="field">
               <span>Track Notes / Description</span>
@@ -866,7 +848,7 @@
                 placeholder="Share mix notes, arrangement details, or collaboration credits..."
               ></textarea>
             </label>
-            <button type="button" class="primary-btn" (click)="publishSelectedVersion()">
+            <button type="button" class="primary-btn" [disabled]="!canEdit" (click)="publishSelectedVersion()">
               Publish to Explore Feed
             </button>
           </div>
@@ -896,7 +878,7 @@
           </label>
           <label class="field">
             <span>Email</span>
-            <input type="email" class="input" [(ngModel)]="profileEmail" />
+            <input type="email" class="input" [(ngModel)]="profileEmail" readonly />
           </label>
           <label class="field">
             <span>Profile Bio</span>
@@ -909,7 +891,7 @@
       <section class="card">
         <h2>Session &amp; Backend Status</h2>
         <p class="muted small">
-          Toggle local session state or re-check the Express server at
+          Sign out or check the Express server at
           <code>{{ apiBaseUrl }}/api/health</code>.
         </p>
 
@@ -940,15 +922,16 @@
 
           <div class="inline-between">
             <div>
-              <div><strong>Local Demo Workspace</strong></div>
-              <div class="muted tiny">Reset sample repositories, commits, and tracks if needed.</div>
+              <div><strong>Server Workspace</strong></div>
+              <div class="muted tiny">Reload repositories and published tracks from the API.</div>
             </div>
             <button type="button" class="ghost-btn" (click)="resetWorkspace()">
-              Reset Demo Data
+              Refresh Workspace
             </button>
           </div>
         </div>
       </section>
     </div>
   </main>
+  </fieldset>
 </div>
