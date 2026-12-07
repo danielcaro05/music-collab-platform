@@ -53,6 +53,7 @@ export interface CommitEntry {
   createdAt: string;
   parentIds: string[];
   fileSnapshot: Array<{
+    id: string;
     name: string;
     category: string;
     sizeLabel: string;
