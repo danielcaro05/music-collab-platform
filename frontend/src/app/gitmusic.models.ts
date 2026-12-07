@@ -45,6 +45,7 @@ export interface CollaboratorEntry {
 }
 
 export interface CommitEntry {
+  pluginSnapshot?: PluginEntry[];
   id: string;
   shortHash: string;
   branchName: string;
@@ -53,6 +54,7 @@ export interface CommitEntry {
   createdAt: string;
   parentIds: string[];
   fileSnapshot: Array<{
+    id: string;
     name: string;
     category: string;
     sizeLabel: string;
@@ -69,6 +71,9 @@ export interface BranchEntry {
 }
 
 export interface MusicRepository {
+  revision: number;
+  pendingOwnerId?: string | null;
+  pluginsChanged: boolean;
   id: string;
   name: string;
   dawFormat: string;

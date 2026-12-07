@@ -1,5 +1,5 @@
-import { CommonModule } from '@angular/common';
-import { Component, OnDestroy, OnInit, inject } from '@angular/core';
+import { isPlatformBrowser, CommonModule } from '@angular/common';
+import { Component, OnDestroy, OnInit, inject, signal, PLATFORM_ID } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import {
   ActiveTab,
@@ -12,23 +12,212 @@ import {
   RepoSubTab,
 } from './gitmusic.models';
 import { GitMusicStore } from './gitmusic.store';
-import { Track } from './track/track';
 
 @Component({
   selector: 'app-root',
-  imports: [CommonModule, FormsModule, Track],
+  imports: [CommonModule, FormsModule],
   templateUrl: './app.html',
   styleUrl: './app.css',
 })
 export class App implements OnInit, OnDestroy {
-  private readonly store = inject(GitMusicStore);
+  readonly store = inject(GitMusicStore);
+  private readonly platformId = inject(PLATFORM_ID);
+  readonly busy = signal(false);
+  private readonly onSessionStorage = (event: StorageEvent) => {
+    if (event.key === 'gitmusic_token' && event.newValue !== this.store.api.token)
+      window.location.reload();
+  };
+  registerMode = false;
+  registerUsername = '';
+  uploadFiles: File[] = [];
+  editingPluginId = '';
+  branchSourceCommitId = '';
+  pullCommitId = '';
+  mergePreviewText = '';
+  private mergePreviewKey = '';
+  mergeConflicts: Array<{
+    kind: string;
+    path: string;
+    sourceDeleted: boolean;
+    destinationDeleted: boolean;
+    sourceSummary: string;
+    destinationSummary: string;
+  }> = [];
+  acceptMergeConflicts = false;
+  private mergePreviewToken = '';
+  private previewRevision = -1;
+  get mergeReady(): boolean {
+    return (
+      !!this.mergePreviewToken &&
+      this.previewRevision === this.selectedRepo.revision &&
+      this.mergePreviewKey ===
+        [this.selectedRepo.id, this.mergeSourceBranch, this.mergeTargetBranch].join('|') &&
+      (!this.mergeConflicts.length || this.acceptMergeConflicts)
+    );
+  }
+  pendingRemovalId = '';
+  get workingTreeLocked(): boolean {
+    return !!this.selectedRepo.pendingOwnerId && this.selectedRepo.pendingOwnerId !== this.user.id;
+  }
+  get pendingOwnerName(): string {
+    return this.selectedRepo.collaborators.find(user => user.id === this.selectedRepo.pendingOwnerId)?.username || 'another collaborator';
+  }
+  comparisonRows: Array<{ name: string; status: string; detail: string }> = [];
+
+  async perform(action: () => Promise<FeedbackBanner | void>): Promise<void> {
+    if (this.busy()) return;
+    const previousRepoId = this.selectedRepo.id;
+    this.busy.set(true);
+    try {
+      const result = await action();
+      this.syncRepoSelections(this.store.getSelectedRepository());
+      if (result) this.banner = result;
+      if (this.previewRevision !== this.selectedRepo.revision) this.mergePreviewToken = '';
+    } catch (error) {
+      this.banner = {
+        type: 'error',
+        message: error instanceof Error ? error.message : 'Request failed.',
+      };
+      this.loginModalError = this.banner.message;
+      if (!this.store.api.token && this.user.authenticated) this.store.clearSession();
+      if (!this.user.authenticated) this.syncProfileForm();
+    } finally {
+      if (previousRepoId !== this.selectedRepo.id) {
+        this.commitMessage = '';
+        this.uploadFiles = [];
+        if (this.fileInput) this.fileInput.value = '';
+        this.editingPluginId = '';
+        this.pluginName = '';
+        this.pluginVersion = '';
+        this.pluginManufacturer = '';
+        this.newBranchName = '';
+        this.branchSourceCommitId = '';
+        this.pullCommitId = '';
+        this.pendingRemovalId = '';
+        this.mergePreviewToken = '';
+        this.mergePreviewText = '';
+        this.mergeConflicts = [];
+        this.acceptMergeConflicts = false;
+        this.comparisonRows = [];
+        this.publishTitle = '';
+        this.publishAudioFile = '';
+        this.syncRepoSelections(this.selectedRepo);
+      }
+      this.busy.set(false);
+    }
+  }
+  private fileInput: HTMLInputElement | null = null;
+  onFilesSelected(event: Event): void {
+    this.fileInput = event.target as HTMLInputElement;
+    this.uploadFiles = Array.from((event.target as HTMLInputElement).files || []);
+  }
+  get canEdit(): boolean {
+    return (
+      this.user.authenticated &&
+      this.selectedRepo.collaborators.some((c) => c.id === this.user.id && c.role !== 'Viewer')
+    );
+  }
+  get isOwner(): boolean {
+    return (
+      this.user.authenticated &&
+      this.selectedRepo.collaborators.some((c) => c.id === this.user.id && c.role === 'Owner')
+    );
+  }
+  get publishAudioFiles() {
+    return (
+      this.selectedRepo.commits
+        .find((c) => c.id === this.publishCommitId)
+        ?.fileSnapshot.filter((f) => /\.(wav|mp3|flac|ogg|aiff|m4a)$/i.test(f.name)) || []
+    );
+  }
+  editPlugin(plugin: PluginEntry): void {
+    this.editingPluginId = plugin.id;
+    this.pluginName = plugin.name;
+    this.pluginVersion = plugin.version;
+    this.pluginManufacturer = plugin.manufacturer;
+    this.pluginType = plugin.pluginType;
+  }
+  changeCollaboratorRole(id: string, role: string): void {
+    void this.perform(() => this.store.changeRole(this.selectedRepo.id, id, role));
+  }
+  previewMerge(): void {
+    void this.perform(async () => {
+      const data = await this.store.mergePreview(
+        this.selectedRepo.id,
+        this.mergeSourceBranch,
+        this.mergeTargetBranch,
+      );
+      this.mergePreviewKey = [
+        this.selectedRepo.id,
+        this.mergeSourceBranch,
+        this.mergeTargetBranch,
+      ].join('|');
+      this.mergeConflicts = data.conflicts;
+      this.acceptMergeConflicts = false;
+      this.mergePreviewToken = data.previewToken;
+      this.previewRevision = this.selectedRepo.revision;
+      this.mergePreviewText = data.incomingChanges.length
+        ? data.incomingChanges.map((f) => f.location).join(', ')
+        : 'No added or modified files.';
+      this.mergePreviewText += ` Removed files: ${data.removedFiles.join(', ') || 'none'}. Plugin changes: ${data.pluginChanges.length}; removed plugins: ${data.removedPlugins.length}.`;
+      if (data.pluginHistoryAvailable === false) this.mergePreviewText += ' A selected legacy version has no plugin snapshot; current plugin information will be retained.';
+      return {
+        type: 'info',
+        message:
+          'Preview ready. Independent changes are preserved. Conflicts require your explicit approval of the source version (including source deletions).',
+      };
+    });
+  }
+  compareCommits(): void {
+    void this.perform(async () => {
+      const { diff, pluginDiff } = await this.store.compare(
+        this.selectedRepo.id,
+        this.compareCommitAId,
+        this.compareCommitBId,
+      );
+      this.comparisonRows = [
+        ...diff.added.map((f) => ({ name: f.location, status: 'Added', detail: f.checksum })),
+        ...diff.removed.map((f) => ({ name: f.location, status: 'Removed', detail: f.checksum })),
+        ...diff.modified.map((f) => ({
+          name: f.after.location,
+          status: 'Modified',
+          detail: f.before.checksum + ' → ' + f.after.checksum,
+        })),
+      ];
+      if (pluginDiff)
+        this.comparisonRows.push(
+          ...pluginDiff.added.map((plugin) => ({
+            name: `Plugin: ${plugin.name}`,
+            status: 'Added',
+            detail: plugin.version,
+          })),
+          ...pluginDiff.removed.map((plugin) => ({
+            name: `Plugin: ${plugin.name}`,
+            status: 'Removed',
+            detail: plugin.version,
+          })),
+          ...pluginDiff.modified.map((plugin) => ({
+            name: `Plugin: ${plugin.after.name}`,
+            status: 'Modified',
+            detail: `${plugin.before.version} → ${plugin.after.version} (${plugin.after.manufacturer})`,
+          })),
+        );
+      return {
+        type: 'info',
+        message: this.comparisonRows.length
+          ? 'Comparison loaded from the API.'
+          : 'These saved versions have identical files.',
+      };
+    });
+  }
 
   activeTab: ActiveTab = 'explore';
   repoSubTab: RepoSubTab = 'files';
   banner: FeedbackBanner | null = null;
 
   // Backend health status (Express at http://127.0.0.1:8000/api/health)
-  readonly apiBaseUrl = 'http://127.0.0.1:8000';
+  readonly apiBaseUrl = this.store.api.baseUrl;
+  private readonly healthChanged = signal(0);
   backendStatus: 'checking' | 'online' | 'offline' = 'checking';
   backendMessage = 'Checking Express health...';
 
@@ -49,10 +238,7 @@ export class App implements OnInit, OnDestroy {
   newRepoDescription = '';
 
   // File upload / push / pull state
-  uploadFileName = '';
   uploadCategory: ProjectFileEntry['category'] = 'Stem';
-  uploadSizeMb = 12.5;
-  uploadStageNow = true;
   commitMessage = '';
 
   // Commit compare & restore state
@@ -92,30 +278,32 @@ export class App implements OnInit, OnDestroy {
   loginModalError = '';
 
   get isLoginModalOpen(): boolean {
-  return !this.user.authenticated;
-}
-
-fillDemoLogin(): void {
-  this.loginUsername = 'username';
-  this.loginPassword = 'password';
-  this.loginModalError = '';
-}
-
-submitStartupLogin(): void {
-  const result = this.store.loginWithDemoCredentials(this.loginUsername, this.loginPassword);
-  this.banner = result;
-
-  if (result.type === 'success') {
-    this.loginModalError = '';
-    this.loginPassword = '';
-    this.syncProfileForm();
-    this.syncRepoSelections(this.store.getSelectedRepository());
-  } else {
-    this.loginModalError = result.message;
+    return !this.user.authenticated;
   }
-}
+
+  toggleRegistration(): void {
+    this.registerMode = !this.registerMode;
+    this.loginModalError = '';
+  }
+
+  submitStartupLogin(): void {
+    void this.perform(async () => {
+      const result = await this.store.authenticate(
+        this.loginUsername.trim(),
+        this.loginPassword,
+        this.registerMode ? this.registerUsername.trim() : undefined,
+      );
+      this.loginModalError = '';
+      this.loginPassword = '';
+      this.registerMode = false;
+      this.syncProfileForm();
+      this.syncRepoSelections(this.store.getSelectedRepository());
+      return result;
+    });
+  }
 
   get user() {
+    this.healthChanged();
     return this.store.state.user;
   }
 
@@ -124,9 +312,7 @@ submitStartupLogin(): void {
   }
 
   get selectedRepo(): MusicRepository {
-    const repo = this.store.getSelectedRepository();
-    this.syncRepoSelections(repo);
-    return repo;
+    return this.store.getSelectedRepository();
   }
 
   get publishedTracks(): PublishedTrack[] {
@@ -156,62 +342,26 @@ submitStartupLogin(): void {
     return this.selectedRepo.files.filter((f) => f.staged).length;
   }
 
-  get comparisonRows(): Array<{
-    name: string;
-    status: 'Added' | 'Removed' | 'Modified' | 'Unchanged';
-    detail: string;
-  }> {
-    const repo = this.selectedRepo;
-    const commitA = repo.commits.find((c) => c.id === this.compareCommitAId) ?? repo.commits[0];
-    const commitB =
-      repo.commits.find((c) => c.id === this.compareCommitBId) ??
-      repo.commits[repo.commits.length - 1];
-
-    if (!commitA || !commitB) {
-      return [];
-    }
-
-    const mapA = new Map(commitA.fileSnapshot.map((item) => [item.name, item]));
-    const mapB = new Map(commitB.fileSnapshot.map((item) => [item.name, item]));
-    const allNames = Array.from(new Set([...mapA.keys(), ...mapB.keys()]));
-
-    return allNames.map((name) => {
-      const a = mapA.get(name);
-      const b = mapB.get(name);
-      if (!a && b) {
-        return { name, status: 'Added', detail: `v${b.version} (${b.sizeLabel})` };
-      }
-      if (a && !b) {
-        return { name, status: 'Removed', detail: `Was v${a.version} (${a.sizeLabel})` };
-      }
-      if (a && b && (a.version !== b.version || a.sizeLabel !== b.sizeLabel)) {
-        return {
-          name,
-          status: 'Modified',
-          detail: `v${a.version} -> v${b.version} (${b.sizeLabel})`,
-        };
-      }
-      return {
-        name,
-        status: 'Unchanged',
-        detail: `v${b?.version ?? a?.version ?? 1} (${b?.sizeLabel ?? a?.sizeLabel ?? ''})`,
-      };
-    });
-  }
-
   ngOnInit(): void {
-    this.syncProfileForm();
-    this.syncRepoSelections(this.store.getSelectedRepository());
+    if (!isPlatformBrowser(this.platformId)) return;
+    window.addEventListener('storage', this.onSessionStorage);
+    void this.perform(async () => {
+      await this.store.initialize();
+      this.syncProfileForm();
+      this.syncRepoSelections(this.store.getSelectedRepository());
+    });
     void this.checkBackendHealth();
   }
 
   private audio: HTMLAudioElement | null = null;
 
-ngOnDestroy(): void {
-  this.stopPlaybackTimer();
-  this.audio?.pause();
-  this.audio = null;
-}
+  ngOnDestroy(): void {
+    if (isPlatformBrowser(this.platformId))
+      window.removeEventListener('storage', this.onSessionStorage);
+    this.stopPlaybackTimer();
+    this.audio?.pause();
+    this.audio = null;
+  }
 
   setTab(tab: ActiveTab): void {
     this.activeTab = tab;
@@ -228,8 +378,28 @@ ngOnDestroy(): void {
   }
 
   onSelectRepository(repoId: string): void {
-    this.store.selectRepository(repoId);
-    this.syncRepoSelections(this.store.getSelectedRepository());
+    void this.perform(async () => {
+      await this.store.selectRepository(repoId);
+      this.comparisonRows = [];
+      this.mergePreviewText = '';
+      this.mergePreviewKey = '';
+      this.publishTitle = '';
+      this.publishAudioFile = '';
+      this.uploadFiles = [];
+      this.editingPluginId = '';
+      this.pluginName = '';
+      this.pluginVersion = '';
+      this.pluginManufacturer = '';
+      this.commitMessage = '';
+      this.newBranchName = '';
+      this.branchSourceCommitId = '';
+      this.pullCommitId = '';
+      this.pendingRemovalId = '';
+      this.mergeConflicts = [];
+      this.acceptMergeConflicts = false;
+      this.mergePreviewToken = '';
+      this.syncRepoSelections(this.selectedRepo);
+    });
   }
 
   private syncRepoSelections(repo: MusicRepository): void {
@@ -255,9 +425,8 @@ ngOnDestroy(): void {
     if (!this.publishTitle.trim()) {
       this.publishTitle = `${repo.name} — Session Mix`;
     }
-    if (!this.publishAudioFile.trim()) {
-      this.publishAudioFile = `${repo.name}-mix.wav`;
-    }
+    if (!this.publishAudioFiles.some((f) => f.id === this.publishAudioFile))
+      this.publishAudioFile = this.publishAudioFiles[0]?.id || '';
   }
 
   private syncProfileForm(): void {
@@ -271,7 +440,9 @@ ngOnDestroy(): void {
     this.backendStatus = 'checking';
     this.backendMessage = 'Checking Express health...';
     try {
-      const res = await fetch(`${this.apiBaseUrl}/api/health`);
+      const res = await fetch(`${this.apiBaseUrl}/api/health`, {
+        signal: AbortSignal.timeout(10000),
+      });
       if (!res.ok) {
         this.backendStatus = 'offline';
         this.backendMessage = `API responded with HTTP ${res.status}`;
@@ -282,56 +453,64 @@ ngOnDestroy(): void {
       this.backendMessage = `Express online (${data.status ?? 'ok'}) at ${this.apiBaseUrl}`;
     } catch {
       this.backendStatus = 'offline';
-      this.backendMessage = `Express unreachable at ${this.apiBaseUrl} (start the Express backend on port 8000)`;
+      this.backendMessage = `Express unreachable at ${this.apiBaseUrl} (check the configured API address and start Express)`;
+    } finally {
+      this.healthChanged.update((n) => n + 1);
     }
   }
 
   togglePlay(track: PublishedTrack): void {
-  if (this.playingTrackId === track.id) {
-    this.audio?.pause();
-    this.playingTrackId = null;
-    this.stopPlaybackTimer();
-    return;
-  }
-
-  this.stopPlaybackTimer();
-  this.audio?.pause();
-
-  if (typeof window !== 'undefined' && typeof Audio !== 'undefined') {
-    this.audio = new Audio(track.audioUrl);
-    this.audio.addEventListener('loadedmetadata', () => {
-      if (this.audio && Number.isFinite(this.audio.duration) && this.audio.duration > 0) {
-        track.durationSec = Math.round(this.audio.duration);
-      }
-    });
-    this.audio.addEventListener('ended', () => {
+    if (this.playingTrackId === track.id) {
+      this.audio?.pause();
       this.playingTrackId = null;
-      this.playProgressSec = 0;
       this.stopPlaybackTimer();
-    });
-    void this.audio.play().catch(() => {
-      this.banner = {
-        type: 'error',
-        message: `Could not play "${track.audioUrl}". Put a valid .mp3 at frontend/public/audio/${track.audioFileName}.`,
-      };
-    });
-  }
-
-  this.playingTrackId = track.id;
-  this.playProgressSec = 0;
-  this.playTimer = setInterval(() => {
-    if (this.audio && !this.audio.paused) {
-      this.playProgressSec = Math.floor(this.audio.currentTime);
+      return;
     }
-  }, 500);
-}
+
+    this.stopPlaybackTimer();
+    this.audio?.pause();
+
+    if (typeof window !== 'undefined' && typeof Audio !== 'undefined') {
+      this.audio = new Audio(track.audioUrl);
+      this.audio.addEventListener('loadedmetadata', () => {
+        if (this.audio && Number.isFinite(this.audio.duration) && this.audio.duration > 0) {
+          track.durationSec = Math.round(this.audio.duration);
+          this.healthChanged.update((n) => n + 1);
+        }
+      });
+      this.audio.addEventListener('ended', () => {
+        this.playingTrackId = null;
+        this.playProgressSec = 0;
+        this.stopPlaybackTimer();
+        this.healthChanged.update((n) => n + 1);
+      });
+      void this.audio.play().catch(() => {
+        this.playingTrackId = null;
+        this.stopPlaybackTimer();
+        this.healthChanged.update((n) => n + 1);
+        this.banner = {
+          type: 'error',
+          message: `Could not play ${track.audioFileName}. Check that the uploaded audio is available and supported by your browser.`,
+        };
+      });
+    }
+
+    this.playingTrackId = track.id;
+    this.playProgressSec = 0;
+    this.playTimer = setInterval(() => {
+      if (this.audio && !this.audio.paused) {
+        this.playProgressSec = Math.floor(this.audio.currentTime);
+        this.healthChanged.update((n) => n + 1);
+      }
+    }, 500);
+  }
 
   private stopPlaybackTimer(): void {
-  if (this.playTimer) {
-    clearInterval(this.playTimer);
-    this.playTimer = null;
+    if (this.playTimer) {
+      clearInterval(this.playTimer);
+      this.playTimer = null;
+    }
   }
-}
 
   formatTime(sec: number): string {
     const mins = Math.floor(sec / 60);
@@ -340,81 +519,56 @@ ngOnDestroy(): void {
   }
 
   toggleLike(trackId: string): void {
-    this.store.toggleLike(trackId);
+    void this.perform(() => this.store.toggleLike(trackId));
   }
 
   submitComment(trackId: string): void {
-    const draft = this.commentDrafts[trackId] ?? '';
-    this.banner = this.store.addComment(trackId, draft);
-    if (this.banner.type === 'success') {
+    void this.perform(async () => {
+      const result = await this.store.addComment(trackId, this.commentDrafts[trackId] || '');
       this.commentDrafts[trackId] = '';
-    }
+      return result;
+    });
   }
 
   createRepository(): void {
-    this.banner = this.store.createRepository({
-      name: this.newRepoName,
-      dawFormat: this.newRepoDaw,
-      bpm: this.newRepoBpm,
-      musicalKey: this.newRepoKey,
-      visibility: this.newRepoVisibility,
-      description: this.newRepoDescription,
-    });
-    if (this.banner.type === 'success') {
+    void this.perform(async () => {
+      const result = await this.store.createRepository({
+        name: this.newRepoName,
+        dawFormat: this.newRepoDaw,
+        bpm: this.newRepoBpm,
+        musicalKey: this.newRepoKey,
+        visibility: this.newRepoVisibility,
+        description: this.newRepoDescription,
+      });
       this.newRepoName = '';
       this.newRepoDescription = '';
       this.publishTitle = '';
-      this.publishAudioFile = '';
-      this.syncRepoSelections(this.store.getSelectedRepository());
-    }
+      this.syncRepoSelections(this.selectedRepo);
+      return result;
+    });
   }
 
   pushFiles(): void {
-    this.banner = this.store.addOrPushFiles(
-      this.selectedRepo.id,
-      this.uploadFileName,
-      this.uploadCategory,
-      this.uploadSizeMb,
-      this.uploadStageNow,
-    );
-    if (this.banner.type === 'success') {
-      this.uploadFileName = '';
-    }
+    void this.perform(async () => {
+      const result = await this.store.addOrPushFiles(
+        this.selectedRepo.id,
+        this.uploadFiles,
+        this.uploadCategory,
+      );
+      this.uploadFiles = [];
+      if (this.fileInput) this.fileInput.value = '';
+      return result;
+    });
   }
 
   pullFileManifest(file?: ProjectFileEntry): void {
-    const repo = this.selectedRepo;
-    const payload = file
-      ? {
-          repository: repo.name,
-          branch: repo.activeBranch,
-          file: file.name,
-          version: file.version,
-          size: file.sizeLabel,
-          path: file.relativePath,
-        }
-      : {
-          repository: repo.name,
-          branch: repo.activeBranch,
-          files: repo.files.map((f) => ({ name: f.name, version: f.version, size: f.sizeLabel })),
-        };
-
-    if (typeof window !== 'undefined' && typeof Blob !== 'undefined' && typeof URL !== 'undefined') {
-      const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement('a');
-      link.href = url;
-      link.download = file ? `${file.name}-v${file.version}-manifest.json` : `${repo.name}-${repo.activeBranch}-pull.json`;
-      link.click();
-      URL.revokeObjectURL(url);
-    }
-
-    this.banner = {
-      type: 'info',
-      message: file
-        ? `Pulled manifest/download package for "${file.name}" (v${file.version}) from "${repo.activeBranch}".`
-        : `Pulled ${repo.files.length} file entries from branch "${repo.activeBranch}" in "${repo.name}".`,
-    };
+    void this.perform(() =>
+      this.store.download(
+        this.selectedRepo.id,
+        file ? undefined : this.pullCommitId || undefined,
+        file,
+      ),
+    );
   }
 
   toggleStage(fileId: string): void {
@@ -422,108 +576,134 @@ ngOnDestroy(): void {
   }
 
   commitStagedChanges(): void {
-    this.banner = this.store.createCommit(this.selectedRepo.id, this.commitMessage);
-    if (this.banner.type === 'success') {
+    void this.perform(async () => {
+      const result = await this.store.createCommit(this.selectedRepo.id, this.commitMessage);
       this.commitMessage = '';
-      this.syncRepoSelections(this.store.getSelectedRepository());
-    }
+      return result;
+    });
   }
 
   restoreSelectedCommit(): void {
-    this.banner = this.store.restoreCommitAsNewCommit(this.selectedRepo.id, this.restoreCommitId);
-    if (this.banner.type === 'success') {
-      this.syncRepoSelections(this.store.getSelectedRepository());
-    }
+    void this.perform(() =>
+      this.store.restoreCommitAsNewCommit(this.selectedRepo.id, this.restoreCommitId),
+    );
   }
 
   createNewBranch(): void {
-    this.banner = this.store.createBranch(this.selectedRepo.id, this.newBranchName);
-    if (this.banner.type === 'success') {
+    void this.perform(async () => {
+      const result = await this.store.createBranch(
+        this.selectedRepo.id,
+        this.newBranchName,
+        this.branchSourceCommitId || undefined,
+      );
       this.newBranchName = '';
-      this.syncRepoSelections(this.store.getSelectedRepository());
-    }
+      return result;
+    });
   }
 
   switchToBranch(branchName: string): void {
-    this.banner = this.store.switchBranch(this.selectedRepo.id, branchName);
-    this.syncRepoSelections(this.store.getSelectedRepository());
+    void this.perform(() => this.store.switchBranch(this.selectedRepo.id, branchName));
   }
 
   executeMerge(): void {
-    this.banner = this.store.mergeBranch(
-      this.selectedRepo.id,
-      this.mergeSourceBranch,
-      this.mergeTargetBranch,
-    );
-    if (this.banner.type === 'success') {
-      this.syncRepoSelections(this.store.getSelectedRepository());
-    }
+    void this.perform(async () => {
+      if (
+        this.mergePreviewKey !==
+          [this.selectedRepo.id, this.mergeSourceBranch, this.mergeTargetBranch].join('|') ||
+        !this.mergePreviewToken ||
+        this.previewRevision !== this.selectedRepo.revision
+      )
+        throw new Error('Preview the selected branches again before confirming.');
+      const result = await this.store.mergeBranch(
+        this.selectedRepo.id,
+        this.mergeSourceBranch,
+        this.mergeTargetBranch,
+        this.mergePreviewToken,
+        this.acceptMergeConflicts,
+      );
+      this.mergePreviewKey = '';
+      this.mergePreviewText = '';
+      return result;
+    });
   }
 
   addPluginEntry(): void {
-    this.banner = this.store.addPlugin(
-      this.selectedRepo.id,
-      this.pluginName,
-      this.pluginVersion,
-      this.pluginManufacturer,
-      this.pluginType,
-    );
-    if (this.banner.type === 'success') {
+    void this.perform(async () => {
+      const result = await this.store.addPlugin(
+        this.selectedRepo.id,
+        this.pluginName,
+        this.pluginVersion,
+        this.pluginManufacturer,
+        this.pluginType,
+        this.editingPluginId || undefined,
+      );
+      this.editingPluginId = '';
       this.pluginName = '';
       this.pluginVersion = '';
       this.pluginManufacturer = '';
-    }
+      return result;
+    });
   }
 
   deletePluginEntry(pluginId: string): void {
-    this.store.removePlugin(this.selectedRepo.id, pluginId);
-    this.banner = { type: 'info', message: 'Removed plugin entry from repository.' };
+    void this.perform(() => this.store.removePlugin(this.selectedRepo.id, pluginId));
   }
 
   addCollaboratorEntry(): void {
-    this.banner = this.store.addCollaborator(
-      this.selectedRepo.id,
-      this.collaboratorUsername,
-      this.collaboratorRole,
+    void this.perform(() =>
+      this.store.addCollaborator(
+        this.selectedRepo.id,
+        this.collaboratorUsername,
+        this.collaboratorRole,
+      ),
     );
-    if (this.banner.type === 'success') {
-      this.collaboratorUsername = '';
-    }
   }
 
+  removeCollaborator(id: string): void {
+    void this.perform(async () => {
+      const result = await this.store.removeCollaborator(this.selectedRepo.id, id);
+      this.pendingRemovalId = '';
+      return result;
+    });
+  }
   publishSelectedVersion(): void {
-    this.banner = this.store.publishVersion(
-      this.selectedRepo.id,
-      this.publishCommitId,
-      this.publishTitle,
-      this.publishGenre,
-      this.publishAudioFile,
-      this.publishDescription,
-    );
-    if (this.banner.type === 'success') {
-      this.publishDescription = '';
+    void this.perform(async () => {
+      const result = await this.store.publishVersion(
+        this.selectedRepo.id,
+        this.publishCommitId,
+        this.publishTitle,
+        this.publishGenre,
+        this.publishAudioFile,
+        this.publishDescription,
+      );
       this.activeTab = 'explore';
-    }
+      return result;
+    });
   }
 
   saveProfile(): void {
-    this.banner = this.store.updateUserProfile(
-      this.profileUsername,
-      this.profileEmail,
-      this.profileBio,
+    void this.perform(() =>
+      this.store.updateUserProfile(this.profileUsername, this.profileEmail, this.profileBio),
     );
   }
 
   toggleAuth(): void {
-    this.banner = this.store.toggleSignIn(this.loginEmail, this.loginPassword);
-    if (this.banner.type === 'success') {
+    void this.perform(async () => {
+      const result = this.user.authenticated
+        ? await this.store.logout()
+        : await this.store.authenticate(this.loginEmail, this.loginPassword);
       this.loginPassword = '';
-    }
+      this.syncProfileForm();
+      return result;
+    });
+    this.audio?.pause();
+    this.playingTrackId = null;
   }
 
   resetWorkspace(): void {
-    this.banner = this.store.resetDemoState();
-    this.syncProfileForm();
-    this.syncRepoSelections(this.store.getSelectedRepository());
+    void this.perform(async () => {
+      await this.store.refresh();
+      return { type: 'info', message: 'Workspace refreshed from the server.' };
+    });
   }
 }
