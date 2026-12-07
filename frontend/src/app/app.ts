@@ -101,19 +101,34 @@ fillDemoLogin(): void {
   this.loginModalError = '';
 }
 
-submitStartupLogin(): void {
-  const result = this.store.loginWithDemoCredentials(this.loginUsername, this.loginPassword);
-  this.banner = result;
+// submitStartupLogin(): void {
+//   const result = this.store.loginWithDemoCredentials(this.loginUsername, this.loginPassword);
+//   this.banner = result;
 
-  if (result.type === 'success') {
-    this.loginModalError = '';
-    this.loginPassword = '';
-    this.syncProfileForm();
-    this.syncRepoSelections(this.store.getSelectedRepository());
-  } else {
-    this.loginModalError = result.message;
+//   if (result.type === 'success') {
+//     this.loginModalError = '';
+//     this.loginPassword = '';
+//     this.syncProfileForm();
+//     this.syncRepoSelections(this.store.getSelectedRepository());
+//   } else {
+//     this.loginModalError = result.message;
+//   }
+// }
+
+async submitStartupLogin(): Promise<void> {
+    const identifier = (this.loginEmail || this.loginUsername).trim();
+    const result = await this.store.login(identifier, this.loginPassword);
+    this.banner = result;
+
+    if (result.type === 'success') {
+      this.loginModalError = '';
+      this.loginPassword = '';
+      this.syncProfileForm();
+      this.syncRepoSelections(this.store.getSelectedRepository());
+    } else {
+      this.loginModalError = result.message;
+    }
   }
-}
 
   get user() {
     return this.store.state.user;
@@ -199,7 +214,14 @@ submitStartupLogin(): void {
     });
   }
 
-  ngOnInit(): void {
+  // ngOnInit(): void {
+  //   this.syncProfileForm();
+  //   this.syncRepoSelections(this.store.getSelectedRepository());
+  //   void this.checkBackendHealth();
+  // }
+
+  async ngOnInit(): Promise<void> {
+    await this.store.restoreSessionAndLoad();
     this.syncProfileForm();
     this.syncRepoSelections(this.store.getSelectedRepository());
     void this.checkBackendHealth();
@@ -514,10 +536,24 @@ ngOnDestroy(): void {
     );
   }
 
-  toggleAuth(): void {
-    this.banner = this.store.toggleSignIn(this.loginEmail, this.loginPassword);
+  // toggleAuth(): void {
+  //   this.banner = this.store.toggleSignIn(this.loginEmail, this.loginPassword);
+  //   if (this.banner.type === 'success') {
+  //     this.loginPassword = '';
+  //   }
+  // }
+
+  async toggleAuth(): Promise<void> {
+    if (this.user.authenticated) {
+      this.store.logout();
+      this.banner = { type: 'info', message: 'Signed out.' };
+      return;
+    }
+    this.banner = await this.store.login(this.loginEmail, this.loginPassword);
     if (this.banner.type === 'success') {
       this.loginPassword = '';
+      this.syncProfileForm();
+      this.syncRepoSelections(this.store.getSelectedRepository());
     }
   }
 

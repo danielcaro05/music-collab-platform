@@ -5,21 +5,11 @@
   aria-modal="true"
   aria-labelledby="loginModalTitle"
 >
-  <div class="login-modal-card">
+<div class="login-modal-card">
     <div class="login-modal-header">
       <div class="brand-logo" aria-hidden="true">♪</div>
       <h2 id="loginModalTitle">Sign in to GitMusic</h2>
-      <p class="muted small">Enter your demo credentials to open the workspace.</p>
-    </div>
-
-    <div class="demo-creds-box">
-      <div class="tiny">
-        <strong>Demo Credentials</strong> — Username: <code class="mono">username</code> | Password:
-        <code class="mono">password</code>
-      </div>
-      <button type="button" class="secondary-btn btn-sm" (click)="fillDemoLogin()">
-        Use Demo
-      </button>
+      <p class="muted small">Sign in with your account email and password.</p>
     </div>
 
     <div *ngIf="loginModalError" class="login-modal-error" role="alert">
@@ -28,14 +18,14 @@
 
     <form (ngSubmit)="submitStartupLogin()" class="stack-form">
       <label class="field">
-        <span>Username</span>
+        <span>Email</span>
         <input
-          type="text"
+          type="email"
           class="input"
-          name="loginUsername"
-          [(ngModel)]="loginUsername"
-          placeholder="username"
-          autocomplete="username"
+          name="loginEmail"
+          [(ngModel)]="loginEmail"
+          placeholder="you@example.com"
+          autocomplete="email"
         />
       </label>
 
@@ -46,7 +36,7 @@
           class="input"
           name="loginPassword"
           [(ngModel)]="loginPassword"
-          placeholder="password"
+          placeholder="Enter your password"
           autocomplete="current-password"
         />
       </label>

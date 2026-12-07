@@ -12,6 +12,8 @@ import {
 } from './gitmusic.models';
 
 const STORAGE_KEY = 'gitmusic_ui_state_v1';
+const TOKEN_KEY = 'gitmusic_auth_token';
+const API_BASE = 'http://127.0.0.1:8000/api';
 
 interface PersistedState {
   user: UserProfile;
@@ -285,6 +287,403 @@ export class GitMusicStore {
   ];
 
   state: PersistedState;
+
+  private token: string | null =
+  typeof window !== 'undefined' && window.localStorage
+    ? window.localStorage.getItem(TOKEN_KEY)
+    : null;
+
+  private setToken(token: string | null): void {
+    this.token = token;
+    if (typeof window !== 'undefined' && window.localStorage) {
+      if (token) {
+        window.localStorage.setItem(TOKEN_KEY, token);
+      } else {
+        window.localStorage.removeItem(TOKEN_KEY);
+      }
+    }
+  }
+
+  private async request<T>(path: string, options: RequestInit = {}): Promise<T> {
+    const headers = new Headers(options.headers ?? {});
+    if (!(options.body instanceof FormData) && !headers.has('Content-Type')) {
+      headers.set('Content-Type', 'application/json');
+    }
+    if (this.token) {
+      headers.set('Authorization', `Bearer ${this.token}`);
+    }
+
+    const res = await fetch(`${API_BASE}${path}`, { ...options, headers });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error((data as { error?: string }).error || `Request failed (${res.status})`);
+    }
+    return data as T;
+  }
+
+  private formatBytes(bytes: number | undefined): string {
+    const num = Number(bytes ?? 0);
+    if (!Number.isFinite(num) || num <= 0) return '0.0 MB';
+    if (num >= 1024 * 1024) return `${(num / (1024 * 1024)).toFixed(1)} MB`;
+    if (num >= 1024) return `${(num / 1024).toFixed(1)} KB`;
+    return `${num} B`;
+  }
+
+  private inferCategory(fileTypeOrName: string): ProjectFileEntry['category'] {
+    const upper = String(fileTypeOrName || '').toUpperCase();
+    if (['FLP', 'ALS', 'PTX', 'LOGICX', 'RPP', 'DAWPROJECT'].includes(upper) || upper.endsWith('.ALS') || upper.endsWith('.FLP')) {
+      return 'DAW Project';
+    }
+    if (upper.includes('SAMPLE') || upper.endsWith('.MID') || upper.endsWith('.MIDI')) {
+      return 'Sample';
+    }
+    if (upper.includes('MASTER') || upper.includes('MIX') || upper.includes('RENDER')) {
+      return 'Render';
+    }
+    return 'Stem';
+  }
+
+  private mapBackendUser(u: {
+    id: string;
+    username: string;
+    email: string;
+    dateJoined?: string;
+    profileDescription?: string;
+  }): UserProfile {
+    return {
+      id: u.id,
+      username: u.username,
+      email: u.email,
+      bio: u.profileDescription ?? '',
+      joinedDate: (u.dateJoined ?? new Date().toISOString()).slice(0, 10),
+      authenticated: true,
+    };
+  }
+
+  private mapBackendRepo(r: {
+    id: string;
+    name: string;
+    description?: string;
+    ownerId: string;
+    creationDate?: string;
+    visibility?: 'public' | 'private';
+    activeBranch?: string;
+    stagedFiles?: Array<{
+      id: string;
+      name: string;
+      type?: string;
+      size?: number;
+      location?: string;
+      uploadDate?: string;
+    }>;
+    collaborators?: Array<{
+      userId: string;
+      username?: string;
+      role?: string;
+      dateAdded?: string;
+    }>;
+    plugins?: Array<{
+      id: string;
+      name: string;
+      version?: string;
+      manufacturer?: string;
+      type?: string;
+    }>;
+    branches?: Array<{
+      id?: string;
+      name: string;
+      creatorId?: string;
+      creationDate?: string;
+      latestCommitId?: string;
+    }>;
+    commits?: Array<{
+      id: string;
+      branch?: string;
+      message: string;
+      authorId?: string;
+      authorName?: string;
+      date?: string;
+      previousCommitId?: string | null;
+      secondParentCommitId?: string | null;
+      projectState?: Array<{
+        id?: string;
+        name: string;
+        type?: string;
+        size?: number;
+        location?: string;
+      }>;
+    }>;
+  }): MusicRepository {
+    const roleMap: Record<string, CollaboratorEntry['role']> = {
+      owner: 'Owner',
+      editor: 'Editor',
+      viewer: 'Viewer',
+    };
+
+    const pluginTypeMap: Record<string, PluginEntry['pluginType']> = {
+      'Synth / Instrument': 'Synth / Instrument',
+      'Instrument': 'Synth / Instrument',
+      'Compressor / Dynamics': 'Compressor / Dynamics',
+      'EQ / Filter': 'EQ / Filter',
+      'Reverb / Delay': 'Reverb / Delay',
+    };
+
+    const commits: CommitEntry[] = (r.commits ?? []).map((c) => {
+      const parents = [c.previousCommitId, c.secondParentCommitId].filter(
+        (p): p is string => Boolean(p),
+      );
+      return {
+        id: c.id,
+        shortHash: c.id.replace(/^cmt-/, '').slice(0, 7),
+        branchName: c.branch ?? r.activeBranch ?? 'main',
+        message: c.message,
+        author: c.authorName ?? c.authorId ?? 'collaborator',
+        createdAt: (c.date ?? '').replace('T', ' ').slice(0, 16),
+        parentIds: parents,
+        fileSnapshot: (c.projectState ?? []).map((f) => ({
+          name: f.name,
+          category: this.inferCategory(f.type || f.name),
+          sizeLabel: this.formatBytes(f.size),
+          version: 1,
+        })),
+      };
+    });
+
+    const files: ProjectFileEntry[] = (r.stagedFiles ?? []).map((f, idx) => ({
+      id: f.id || `file-${idx}`,
+      name: f.name,
+      category: this.inferCategory(f.type || f.name),
+      relativePath: f.location || `project/${f.name}`,
+      sizeLabel: this.formatBytes(f.size),
+      version: 1,
+      uploadedAt: (f.uploadDate ?? '').replace('T', ' ').slice(0, 16),
+      staged: true,
+    }));
+
+    const branches: BranchEntry[] = (r.branches ?? []).map((b) => ({
+      name: b.name,
+      headCommitId: b.latestCommitId ?? commits[0]?.id ?? '',
+      createdFrom: 'main',
+      creator: b.creatorId ?? r.ownerId,
+      createdAt: (b.creationDate ?? '').slice(0, 10),
+    }));
+
+    const collaborators: CollaboratorEntry[] = (r.collaborators ?? []).map((col, idx) => ({
+      id: `col-${idx}-${col.userId}`,
+      username: col.username || col.userId,
+      role: roleMap[(col.role ?? '').toLowerCase()] ?? 'Editor',
+      addedAt: (col.dateAdded ?? '').slice(0, 10),
+    }));
+
+    const plugins: PluginEntry[] = (r.plugins ?? []).map((p) => ({
+      id: p.id,
+      name: p.name,
+      version: p.version ?? '',
+      manufacturer: p.manufacturer ?? '',
+      pluginType: pluginTypeMap[p.type ?? ''] ?? 'EQ / Filter',
+    }));
+
+    return {
+      id: r.id,
+      name: r.name,
+      dawFormat: 'DAW Project',
+      bpm: 120,
+      musicalKey: 'C Minor',
+      visibility: r.visibility === 'private' ? 'private' : 'public',
+      description: r.description ?? '',
+      owner: r.ownerId,
+      createdAt: (r.creationDate ?? '').slice(0, 10),
+      activeBranch: r.activeBranch || 'main',
+      files,
+      plugins,
+      collaborators,
+      commits,
+      branches,
+    };
+  }
+
+  private mapBackendTrack(t: {
+    id: string;
+    title: string;
+    artistId?: string;
+    artistName?: string;
+    description?: string;
+    genre?: string;
+    bpm?: number;
+    repositoryName?: string;
+    audioUrl?: string;
+    sourceCommitId?: string;
+    publicationDate?: string;
+    likes?: string[];
+    comments?: Array<{
+      id: string;
+      username?: string;
+      userId?: string;
+      text: string;
+      date?: string;
+    }>;
+  }): PublishedTrack {
+    const likesArr = Array.isArray(t.likes) ? t.likes : [];
+    const currentUserId = this.state?.user?.id;
+    return {
+      id: t.id,
+      title: t.title,
+      artist: t.artistName ?? t.artistId ?? 'artist',
+      genre: t.genre ?? 'Electronic',
+      bpm: Number(t.bpm ?? 120),
+      musicalKey: 'C Minor',
+      repoName: t.repositoryName ?? '',
+      sourceCommitHash: (t.sourceCommitId ?? '').replace(/^cmt-/, '').slice(0, 7),
+      audioFileName: `${t.id}.wav`,
+      audioUrl: t.audioUrl ?? `/api/tracks/${t.id}/stream`,
+      durationSec: 4,
+      description: t.description ?? '',
+      publishedAt: (t.publicationDate ?? '').slice(0, 10),
+      likes: likesArr.length,
+      likedByMe: Boolean(currentUserId && likesArr.includes(currentUserId)),
+      comments: (t.comments ?? []).map((c) => ({
+        id: c.id,
+        author: c.username ?? c.userId ?? 'listener',
+        text: c.text,
+        createdAt: (c.date ?? '').replace('T', ' ').slice(0, 16),
+      })),
+    };
+  }
+
+  async refreshRepositories(): Promise<void> {
+    const data = await this.request<{ repositories?: unknown[] }>('/repositories');
+    if (Array.isArray(data.repositories)) {
+      this.state.repositories = data.repositories.map((r) =>
+        this.mapBackendRepo(r as Parameters<GitMusicStore['mapBackendRepo']>[0]),
+      );
+      if (
+        this.state.repositories.length > 0 &&
+        !this.state.repositories.some((r) => r.id === this.state.selectedRepoId)
+      ) {
+        this.state.selectedRepoId = this.state.repositories[0].id;
+      }
+      this.saveState();
+    }
+  }
+
+  async refreshTracks(): Promise<void> {
+    const data = await this.request<{ tracks?: unknown[] }>('/tracks');
+    if (Array.isArray(data.tracks)) {
+      this.state.publishedTracks = data.tracks.map((t) =>
+        this.mapBackendTrack(t as Parameters<GitMusicStore['mapBackendTrack']>[0]),
+      );
+      this.saveState();
+    }
+  }
+
+  async restoreSessionAndLoad(): Promise<void> {
+    try {
+      await Promise.all([this.refreshTracks(), this.refreshRepositories()]);
+    } catch {
+      // Keep cached/fallback data if backend is not running yet
+    }
+
+    if (!this.token) {
+      this.state.user.authenticated = false;
+      this.saveState();
+      return;
+    }
+
+    try {
+      const me = await this.request<{ user: Parameters<GitMusicStore['mapBackendUser']>[0] }>(
+        '/users/me',
+      );
+      this.state.user = this.mapBackendUser(me.user);
+      this.saveState();
+      await this.refreshRepositories();
+    } catch {
+      this.setToken(null);
+      this.state.user.authenticated = false;
+      this.saveState();
+    }
+  }
+
+  async login(email: string, password: string): Promise<FeedbackBanner> {
+    const cleanEmail = email.trim();
+    if (!cleanEmail || !password) {
+      return { type: 'error', message: 'Enter your email and password.' };
+    }
+    try {
+      const data = await this.request<{
+        token: string;
+        user: Parameters<GitMusicStore['mapBackendUser']>[0];
+        message?: string;
+      }>('/auth/login', {
+        method: 'POST',
+        body: JSON.stringify({ email: cleanEmail, password }),
+      });
+
+      this.setToken(data.token);
+      this.state.user = this.mapBackendUser(data.user);
+      this.saveState();
+      await Promise.all([this.refreshRepositories(), this.refreshTracks()]);
+      return {
+        type: 'success',
+        message: data.message || `Signed in as @${this.state.user.username}.`,
+      };
+    } catch (err) {
+      return {
+        type: 'error',
+        message: err instanceof Error ? err.message : 'Failed to sign in.',
+      };
+    }
+  }
+
+  async register(
+    username: string,
+    email: string,
+    password: string,
+    profileDescription = '',
+  ): Promise<FeedbackBanner> {
+    const cleanUser = username.trim();
+    const cleanEmail = email.trim();
+    if (!cleanUser || !cleanEmail || password.length < 6) {
+      return {
+        type: 'error',
+        message: 'Username, email, and a password (6+ chars) are required.',
+      };
+    }
+    try {
+      const data = await this.request<{
+        token: string;
+        user: Parameters<GitMusicStore['mapBackendUser']>[0];
+        message?: string;
+      }>('/auth/register', {
+        method: 'POST',
+        body: JSON.stringify({
+          username: cleanUser,
+          email: cleanEmail,
+          password,
+          profileDescription: profileDescription.trim(),
+        }),
+      });
+
+      this.setToken(data.token);
+      this.state.user = this.mapBackendUser(data.user);
+      this.saveState();
+      await Promise.all([this.refreshRepositories(), this.refreshTracks()]);
+      return {
+        type: 'success',
+        message: data.message || `Account created for @${this.state.user.username}.`,
+      };
+    } catch (err) {
+      return {
+        type: 'error',
+        message: err instanceof Error ? err.message : 'Failed to register account.',
+      };
+    }
+  }
+
+  logout(): void {
+    this.setToken(null);
+    this.state.user.authenticated = false;
+    this.saveState();
+  }
 
   constructor() {
     this.state = this.loadState();
