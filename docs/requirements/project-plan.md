@@ -1,6 +1,6 @@
 # GitMusic project plan
 
-**Integration update (December 5):** Express is the proposed backend for this integration branch to reuse the existing implementation. The original plan below records the earlier FastAPI choice; functional requirements remain unchanged. Supabase integration is incomplete.
+**Integration update (December 7, 2026):** The user authorized Angular/TypeScript and the existing Node.js/Express backend for this integration. Accounts, repositories, uploads/downloads, version control, plugins, publishing and social actions now use the API and local persistent storage. Supabase remains the database teammate's work. The earlier FastAPI and Next.js choices below are historical; they are not instructions to replace the current implementation. See docs/architecture/api-connection.md for current contracts, test results and limitations.
 
 Updated November 16, 2026.
 
@@ -86,9 +86,7 @@ unclear diagram details with the team instead of inventing behavior.
 
 ## Work order and current status
 
-The backend starter provides GET /api/health, local CORS configuration, and run
-instructions. It does not yet implement any of the functional requirements above.
-The document is the target scope, not a description of completed features.
+The Express backend and Angular UI now implement the functional flows below using local JSON and uploaded-file storage. Supabase integration and concurrent multi-user working trees remain incomplete. See the API connection document for verified behavior and limitations.
 
 1. Everyone runs their part locally and agrees on API payloads and schema.
 2. Sign in, create a repository, add a collaborator, check permissions.
